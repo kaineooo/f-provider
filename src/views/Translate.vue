@@ -160,6 +160,55 @@ const result = ref<{ loading: boolean; text: string; error: string; ms: number }
 
 const hasInput = computed(() => sourceText.value.trim().length > 0)
 
+// ─── 复制 ────────────────────────────────────────────────────────────
+// 译文是否可复制：有译文、未在翻译中、且无错误（错误文案不应被当成译文复制走）。
+const canCopyResult = computed(() => !!result.value.text && !result.value.loading && !result.value.error)
+
+/**
+ * 复制原文（左侧输入框的全部文本）到剪贴板。
+ * 空内容直接忽略，不弹提示，避免无意义操作。
+ */
+function copySource() {
+  if (!sourceText.value) return
+  window.ztools.copyText(sourceText.value)
+  success('已复制原文')
+}
+
+/**
+ * 复制译文到剪贴板。
+ * 空内容直接忽略；仅复制译文文本，不含耗时等展示信息。
+ */
+function copyResult() {
+  if (!result.value.text) return
+  window.ztools.copyText(result.value.text)
+  success('已复制译文')
+}
+
+// ─── 悬浮复制按钮的即时反馈 ────────────────────────────────────────────
+// 当前悬浮的列（'source' | 'result' | ''），驱动对应标题行的复制按钮显隐。
+// 用整行 mouseenter/mouseleave 而非按钮自身 hover：按钮平时透明，用户无需精确
+// 悬停到图标上，只要在标题行区域内即可唤出，降低操作难度。
+const hoveredCol = ref<'' | 'source' | 'result'>('')
+// 记录刚点击过的按钮（'source' | 'result'），1.2s 内图标切换为「已复制」对勾。
+// 相比纯 toast，图标原地变化能明确告知「就是这一个按钮生效了」。
+const copiedKey = ref<'' | 'source' | 'result'>('')
+let copiedTimer: ReturnType<typeof setTimeout> | null = null
+
+/**
+ * 执行复制并驱动按钮的对勾反馈。
+ * @param kind 'source' 复制原文；'result' 复制译文
+ */
+function handleCopy(kind: 'source' | 'result') {
+  if (kind === 'source') copySource()
+  else copyResult()
+  copiedKey.value = kind
+  if (copiedTimer) clearTimeout(copiedTimer)
+  copiedTimer = setTimeout(() => {
+    copiedKey.value = ''
+    copiedTimer = null
+  }, 1200)
+}
+
 // 源/目标语言互换（auto 不参与互换，保持自动检测语义）
 function swapLang() {
   if (sourceLang.value === 'auto' || targetLang.value === 'auto') {
@@ -343,6 +392,10 @@ onUnmounted(() => {
     clearTimeout(autoTimer)
     autoTimer = null
   }
+  if (copiedTimer) {
+    clearTimeout(copiedTimer)
+    copiedTimer = null
+  }
 })
 </script>
 
@@ -379,9 +432,39 @@ onUnmounted(() => {
     <div class="tr-cols">
       <!-- 左：原文（可编辑） -->
       <div class="tr-col">
-        <div class="tr-col-head">
+        <!-- 标题行：悬浮整行时右侧浮现复制按钮 -->
+        <div class="tr-col-head" @mouseenter="hoveredCol = 'source'" @mouseleave="hoveredCol = ''">
           <span class="tr-col-title">原文</span>
-          <span class="tr-col-meta">{{ sourceText.length }} 字</span>
+          <span class="tr-col-tools">
+            <span class="tr-col-meta">{{ sourceText.length }} 字</span>
+            <button
+              type="button"
+              class="tr-copy-btn"
+              :class="{ 'is-visible': hoveredCol === 'source', 'is-done': copiedKey === 'source' }"
+              :disabled="!hasInput"
+              title="复制原文"
+              aria-label="复制原文"
+              @click="handleCopy('source')"
+            >
+              <svg
+                v-if="copiedKey === 'source'"
+                xmlns="http://www.w3.org/2000/svg"
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+              >
+                <!-- Icon from Material Icons by Google - https://github.com/material-design-icons/material-design-icons/blob/master/LICENSE -->
+                <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+              </svg>
+              <svg v-else xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24">
+                <!-- Icon from Material Icons by Google - https://github.com/material-design-icons/material-design-icons/blob/master/LICENSE -->
+                <path
+                  fill="currentColor"
+                  d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"
+                />
+              </svg>
+            </button>
+          </span>
         </div>
         <textarea
           ref="sourceTextareaRef"
@@ -395,10 +478,39 @@ onUnmounted(() => {
 
       <!-- 右：译文 -->
       <div class="tr-col">
-        <div class="tr-col-head">
+        <div class="tr-col-head" @mouseenter="hoveredCol = 'result'" @mouseleave="hoveredCol = ''">
           <span class="tr-col-title">
             译文
             <span v-if="result.ms > 0 && !result.loading" class="tr-col-ms">{{ result.ms }} ms</span>
+          </span>
+          <span class="tr-col-tools">
+            <button
+              type="button"
+              class="tr-copy-btn"
+              :class="{ 'is-visible': hoveredCol === 'result', 'is-done': copiedKey === 'result' }"
+              :disabled="!canCopyResult"
+              title="复制译文"
+              aria-label="复制译文"
+              @click="handleCopy('result')"
+            >
+              <svg
+                v-if="copiedKey === 'result'"
+                xmlns="http://www.w3.org/2000/svg"
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+              >
+                <!-- Icon from Material Icons by Google - https://github.com/material-design-icons/material-design-icons/blob/master/LICENSE -->
+                <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+              </svg>
+              <svg v-else xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24">
+                <!-- Icon from Material Icons by Google - https://github.com/material-design-icons/material-design-icons/blob/master/LICENSE -->
+                <path
+                  fill="currentColor"
+                  d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"
+                />
+              </svg>
+            </button>
           </span>
         </div>
         <div class="tr-output">
@@ -527,6 +639,64 @@ onUnmounted(() => {
 .tr-col-meta {
   font-size: 11px;
   color: var(--text-secondary, #999);
+}
+
+/* ── 标题行右侧工具区：字数 / 耗时 + 悬浮复制按钮 ── */
+.tr-col-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+/* 复制按钮：平时透明占位（不挤动布局），悬浮标题行时淡入 */
+.tr-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary, #999);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s, background 0.15s, color 0.15s;
+}
+.tr-copy-btn.is-visible {
+  opacity: 1;
+}
+.tr-copy-btn:hover {
+  background: var(--hover-bg, rgba(0, 0, 0, 0.06));
+  color: var(--primary-color, #1976d2);
+}
+.tr-copy-btn:active {
+  transform: scale(0.92);
+}
+/* 复制成功：对勾以主色短暂呈现 */
+.tr-copy-btn.is-done {
+  color: var(--primary-color, #1976d2);
+}
+.tr-copy-btn:disabled {
+  cursor: default;
+  opacity: 0 !important;
+  background: transparent;
+  color: var(--text-secondary, #999);
+}
+/* 键盘聚焦时也保持可见（可访问性） */
+.tr-copy-btn:focus-visible {
+  opacity: 1;
+  outline: 1px solid var(--primary-color, #1976d2);
+  outline-offset: 1px;
+}
+/* 触屏等无 hover 设备：按钮常显，否则无法唤出 */
+@media (hover: none) {
+  .tr-copy-btn {
+    opacity: 1;
+  }
+  .tr-copy-btn:disabled {
+    opacity: 0.35 !important;
+  }
 }
 
 /* 左侧原文 textarea：铺满列高，等宽布局 */
