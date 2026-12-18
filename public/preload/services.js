@@ -80,7 +80,7 @@ const IMAGE_HOST_ADAPTORS = {
     description: '匿名临时图床，保留 1 小时，仅作可选备用',
     // 按原格式上传图片 Buffer，验证返回的临时直链后才交给模型。不可访问时抛错以回退直传。
     async upload(buf, ext, mime) {
-      const headers = { 'User-Agent': 'wechat-ocr-provider/1.2.0' }
+      const headers = { 'User-Agent': 'wechat-ocr-provider/1.3.0' }
       const resp = await this._httpRequest('POST', 'https://litterbox.catbox.moe/resources/internals/api.php', {
         headers,
         multipart: {
