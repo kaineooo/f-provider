@@ -15,7 +15,7 @@ _本机 OCR · AI 识别 · 表格校对 · LaTeX 公式 · 五种翻译服务 �
 ## 界面与演示
 
 <div align="center">
-  <video src=".github/assets/f-provider-demo.mp4" style="border-radius: 8px" controls muted playsinline preload="metadata" width="100%"></video>
+  <video src="https://github.com/user-attachments/assets/f727d228-0f42-43e0-bdbb-89e608e66923" style="border-radius: 8px" controls muted playsinline preload="metadata" width="100%"></video>
   <p><i>逐行校对 → 全文翻译 → 编辑表格 → 搜索历史 → 调整窗口高度</i></p>
   <a href=".github/assets/f-provider-demo.mp4"><img style="border-radius: 8px" src=".github/assets/preview-ocr.png" alt="在 ZTools 中逐行校对英文通知，原图同步高亮周五的开会时间" width="100%"></a>
   <p><i>逐行校对 · 鼠标移到识别结果上，原图会高亮对应的那一行。点击即可复制。</i></p>
