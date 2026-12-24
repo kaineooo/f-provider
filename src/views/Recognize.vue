@@ -9,6 +9,7 @@ import StructuredResult from '../components/StructuredResult.vue'
 import CopyFormatButton from '../components/CopyFormatButton.vue'
 import { useNativeEngine } from '../composables/useNativeEngine'
 import { useLatexEngine } from '../composables/useLatexEngine'
+import { useRapidOcrEngine } from '../composables/useRapidOcrEngine'
 import { usePluginSettings } from '../composables/usePluginSettings'
 import { assembleOcrText } from '../utils/ocrText'
 import { buildMarkdownTable, normalizeRecognizedTables } from '../utils/markdownTable'
@@ -21,15 +22,33 @@ const emit = defineEmits<{ history: [item: HistoryEmitItem]; translate: [text: s
 const { success, error } = useToast()
 const { nativeReady, checkNative } = useNativeEngine()
 const { latexReady, checkLatex } = useLatexEngine()
+const { rapidReady, checkRapid } = useRapidOcrEngine()
 const { settings } = usePluginSettings()
 const mode = ref<Mode>(props.initialMode || 'text')
 const ai = ref(false)
-const recognitionOptions = [{ value: false, label: '本机识别' }, { value: true, label: 'AI 识别' }]
+const localEngine = ref<'wechat' | 'rapid'>('wechat')
+const recognitionOptions = computed(() => mode.value === 'formula'
+  ? [{ value: 'local', label: '本机识别' }, { value: 'ai', label: 'AI 识别' }]
+  : [{ value: 'wechat', label: '微信 OCR' }, { value: 'rapid', label: 'RapidOCR' }, { value: 'ai', label: 'AI 识别' }])
+/** 识别方式下拉：公式模式只有本机/AI，文字与表格可选微信 OCR、RapidOCR 或 AI。 */
+const recognition = computed({
+  get: () => ai.value ? 'ai' : mode.value === 'formula' ? 'local' : localEngine.value,
+  set: (value: string) => {
+    if (value === 'ai') { ai.value = true; return }
+    ai.value = false
+    if (value === 'wechat' || value === 'rapid') {
+      localEngine.value = value
+      try { window.ztools.dbStorage.setItem(localEngineKey, value) } catch { /* 仅本次会话生效 */ }
+    }
+  }
+})
 const model = ref('')
 const viaHost = ref(true)
 const approvedRoute = ref('')
 const route = computed(() => JSON.stringify([model.value, viaHost.value]))
-const ready = computed(() => ai.value ? !!model.value : mode.value === 'formula' ? latexReady.value : nativeReady.value)
+const ready = computed(() => ai.value ? !!model.value
+  : mode.value === 'formula' ? latexReady.value
+  : localEngine.value === 'rapid' ? rapidReady.value : nativeReady.value)
 const needsConsent = computed(() => ai.value && ready.value && route.value !== approvedRoute.value)
 const source = ref('')
 const image = ref('')
@@ -52,6 +71,7 @@ const pendingTranslation = ref(false)
 const platformKey = /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl'
 const inHost = !!window.services
 const aiKey = 'ocr.aiEnabled'
+const localEngineKey = 'ocr.localEngine'
 let disposed = false
 let imageRequest = 0
 
@@ -60,7 +80,10 @@ function blankResult() {
   return { lines: [] as OcrLine[], value: '', loading: false, done: false, error: '' }
 }
 const results = ref<Record<string, ReturnType<typeof blankResult>>>({})
-const resultKey = computed(() => `${ai.value ? route.value : 'local'}:${mode.value}`)
+const resultKey = computed(() => {
+  const engine = ai.value ? route.value : mode.value === 'formula' ? 'latex' : localEngine.value
+  return `${engine}:${mode.value}`
+})
 /** 先于渲染和识别请求创建当前槽，其他模式缓存保持不变。 */
 watch(resultKey, key => { results.value[key] ??= blankResult() }, { immediate: true, flush: 'sync' })
 const current = computed(() => results.value[resultKey.value])
@@ -75,12 +98,14 @@ function loadPreference() {
     const store = window.ztools.dbStorage
     const last = store.getItem(aiKey)
     ai.value = typeof last === 'boolean' ? last : store.getItem('ocr.textProvider') === 'ai-ocr' || store.getItem('ocr.formulaProvider') === 'ai-latex-ocr'
-  } catch { ai.value = false }
+    localEngine.value = store.getItem(localEngineKey) === 'rapid' ? 'rapid' : 'wechat'
+  } catch { ai.value = false; localEngine.value = 'wechat' }
 }
 
 /** 配置异常时禁止外发图片。每次激活检查传输路径，路径变化需重新确认。 */
 function refreshServices() {
   checkNative()
+  checkRapid()
   checkLatex()
   try {
     viaHost.value = window.services.getImageHostSettings().enabled !== false
@@ -166,7 +191,9 @@ async function readResult(kind: Mode, useAi: boolean, src: string) {
       rows = value.split(/\r?\n/).map(text => ({ text, rate: 1, left: 0, top: 0, right: 0, bottom: 0, boxPoints: [] }))
     }
   } else {
-    const data = await window.services.ocrImageDetail(src)
+    const data = localEngine.value === 'rapid'
+      ? await window.services.rapidImageDetail(src)
+      : await window.services.ocrImageDetail(src)
     if (!data.ok) throw new Error(data.error || '文字识别失败')
     rows = data.lines || []
     value = kind === 'text' ? assembleOcrText(rows, true) : (splitOcrRegions(rows)?.tables || [])
@@ -263,6 +290,7 @@ onUnmounted(() => {
   disposed = true
   window.removeEventListener('paste', paste)
   window.services?.ocrDispose?.()
+  window.services?.rapidDispose?.()
   window.services?.latexDispose?.()
 })
 </script>
@@ -308,7 +336,7 @@ onUnmounted(() => {
           :title="showImage ? '收起原图' : '显示原图'" @click="showImage = !showImage">
           <UiIcon name="image" /><span>{{ showImage ? '收起原图' : '显示原图' }}</span>
         </button>
-        <UiSelect v-model="ai" label="识别方式" align-end :options="recognitionOptions"
+        <UiSelect v-model="recognition" label="识别方式" align-end :options="recognitionOptions"
           :title="ai ? model ? `${model} · ${viaHost ? '经图床上传，失败后直传模型' : '图片直传模型'}` : '尚未配置视觉模型' : undefined" />
       </div>
     </div>
@@ -322,7 +350,7 @@ onUnmounted(() => {
             <button class="fp-btn secondary" @click="ai = false">使用本机</button><button class="fp-btn primary" @click="approve">允许并继续</button>
           </div>
           <button v-else-if="ai" class="fp-btn secondary" @click="emit('settings')">选择视觉模型</button>
-          <EngineStatusCard v-else :show-actions="false" :engine-kind="mode === 'formula' ? 'latex' : 'wechat'" />
+          <EngineStatusCard v-else :show-actions="false" :engine-kind="mode === 'formula' ? 'latex' : localEngine === 'rapid' ? 'rapid' : 'wechat'" />
         </div>
         <div v-else-if="!image" class="fp-message">{{ modes[mode] }}识别结果将显示在这里</div>
         <div v-else-if="current.loading" class="fp-message" role="status">正在识别{{ modes[mode] }}…</div>

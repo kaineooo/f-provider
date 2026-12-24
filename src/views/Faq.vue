@@ -24,7 +24,7 @@ const modifier = /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl'
       <details>
         <summary>文字能识别，为什么公式还提示要下载引擎？<UiIcon name="down" /></summary>
         <div class="answer">
-          <p>本机识别有两套引擎。文字和表格共用微信 OCR，公式需要单独下载 LaTeX 引擎。在「服务管理」中找到「公式识别」，点「下载」。显示「已安装」后，回到「识别」页选择「公式」。</p>
+          <p>本机识别有多套引擎。文字和表格可选微信 OCR 或 RapidOCR，公式需要单独下载 LaTeX 引擎。在「服务管理」中下载所需引擎，显示「已安装」后，回到「识别」页在「识别方式」中选择对应引擎。</p>
           <button class="fp-btn" @click="emit('settings')">打开服务管理</button>
         </div>
       </details>

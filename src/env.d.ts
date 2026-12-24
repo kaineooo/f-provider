@@ -59,6 +59,16 @@ declare global {
     version: string | null
   }
 
+  /** RapidOCR 引擎就绪状态。真值来源 = 关键文件是否存在（与 LatexEngineStatus 对齐）。 */
+  interface RapidEngineStatus {
+    /** 引擎是否就绪（onnxruntime-node 与 det/rec/cls 模型 + 字典均存在）。 */
+    ready: boolean
+    /** 缺失的关键文件相对路径列表（ready=true 时为空）。 */
+    missing: string[]
+    /** plugin.json 中配置的 nativeRapidOcr 版本号。 */
+    version: string | null
+  }
+
   /** native 引擎就绪状态。真值来源 = 关键文件是否存在。 */
   interface NativeStatus {
     /** 引擎是否就绪（.node 与 WeChatOCR.exe 均存在）。 */
@@ -284,6 +294,31 @@ declare global {
     latexCancel: () => void
     /** 释放 LaTeX 引擎（关闭 ONNX Session）。 */
     latexDispose: () => void
+
+    // ─── RapidOCR 文字识别（本地 ONNX 引擎）───────────────────────────────
+    /**
+     * RapidOCR Provider 核心能力：image 为 本地路径 / data URI / http(s) URL。
+     * 返回 provider 契约结构 { text, blocks, confidence }；失败抛错。
+     */
+    rapidRecognize: (image: string) => Promise<OcrProviderOutput>
+    /** 交互式 feature 用：返回带坐标的行明细（ok=false 时不抛错）。 */
+    rapidImageDetail: (image: string) => Promise<OcrDetailResult>
+    /** 检查 RapidOCR 引擎是否就绪（按 onnxruntime-node + 模型文件存在性判断）。 */
+    rapidStatus: () => RapidEngineStatus
+    /**
+     * 下载 RapidOCR 引擎包并解压到 userData 数据目录。全程通过 onProgress 上报进度。
+     * hostIndex: undefined 竞速选最快镜像；-1 直连；0..N-1 指定镜像。
+     */
+    rapidDownload: (
+      onProgress?: (progress: NativeDownloadProgress) => void,
+      hostIndex?: number
+    ) => Promise<NativeDownloadResult>
+    /** 删除已下载的 RapidOCR 引擎目录。 */
+    rapidRemove: () => boolean
+    /** 取消进行中的 RapidOCR 下载。 */
+    rapidCancel: () => void
+    /** 释放 RapidOCR 引擎（关闭 ONNX Session）。 */
+    rapidDispose: () => void
 
     // ─── 翻译 ───
     /** 通用 HTTP 请求；非 2xx 抛错。 */
