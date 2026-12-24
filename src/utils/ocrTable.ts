@@ -71,6 +71,14 @@ const ROW_GAP_QUANTILE = 0.75
 /** 续行并入上限：与上一视觉带的垂直空隙 ≤ 正常行间隔的该比例，视为单元格内换行。 */
 const WRAP_GAP_RATIO = 0.65
 
+/** 表头边界续行上限：表头行高 / 内边距可能与数据行不同，表头到第一行数据的空隙
+ * 会小于正常数据行间隔（例如紧凑表头 + 高数据行），不能直接按普通续行判据合并。 */
+const HEADER_WRAP_GAP_RATIO = 0.5
+
+/** 表头满行保护：下一行带在表头所有有内容的列上都有文字时，通常是第一行数据，
+ * 即使空隙偏小也不并入表头；仅当空隙紧贴单元格内行距时仍视为多行表头的续行。 */
+const HEADER_FULL_ROW_WRAP_RATIO = 0.35
+
 /** URL 起始特征：单元格内 URL 折行后直接拼接，不补空格。 */
 const URL_START = /^(?:[a-z][a-z0-9+.-]*:\/\/|www\.)/i
 
@@ -362,20 +370,41 @@ interface LogicalRow {
  * 垂直空隙明显更大。以相邻视觉带空隙的 75 分位数作为正常行间隔基准，
  * incoming 空隙不超过其 WRAP_GAP_RATIO 倍时并入上一条逻辑行；行距均匀的表格
  * 所有空隙都接近基准值，不会触发合并，普通缺值行因此保持独立。
+ *
+ * 表头是特殊边界：表头行高或内边距与数据行不同（常见于紧凑表头 / 高数据行），
+ * 表头到第一行数据的空隙会小于正常数据行间隔，按普通续行判据会被误并入表头。
+ * 因此表头边界使用更紧的空隙上限，并对「下一行带在表头所有有内容的列上都有文字」
+ * 的满行形态（典型的第一行数据）直接按新逻辑行处理，避免表头吞掉第一行数据；
+ * 仅当空隙紧贴单元格内行距时才保留多行表头续行合并。
  */
 function mergeLogicalRows(grid: string[][], runBands: Band[], colCount: number): LogicalRow[] {
   const gaps: number[] = []
   for (let i = 1; i < runBands.length; i++) gaps.push(runBands[i].top - runBands[i - 1].bottom)
   gaps.sort((a, b) => a - b)
   const refGap = gaps.length ? gaps[Math.floor((gaps.length - 1) * ROW_GAP_QUANTILE)] : 0
-  const maxWrapGap = refGap * WRAP_GAP_RATIO
 
   const rows: LogicalRow[] = []
   runBands.forEach((band, bi) => {
     const left = Math.min(...band.lines.map(l => l.left))
     const right = Math.max(...band.lines.map(l => l.right))
     const prev = rows[rows.length - 1]
-    if (prev && refGap > 0 && band.top - runBands[bi - 1].bottom <= maxWrapGap) {
+    const gap = bi > 0 ? band.top - runBands[bi - 1].bottom : Infinity
+    // 当前正在判断的是表头行与下一行带的边界（rows 只有表头一条）
+    const isHeaderBoundary = rows.length === 1
+    let merge = false
+    if (prev && refGap > 0 && gap <= refGap * (isHeaderBoundary ? HEADER_WRAP_GAP_RATIO : WRAP_GAP_RATIO)) {
+      if (!isHeaderBoundary) {
+        merge = true
+      } else {
+        const headerCols = prev.cells
+          .map((cell, ci) => (hasCellContent(cell) ? ci : -1))
+          .filter((ci) => ci >= 0)
+        // 下一行带覆盖表头全部有内容的列 → 典型第一行数据；仅紧贴行距时才视为表头续行
+        const fullRow = headerCols.length >= 2 && headerCols.every((ci) => hasCellContent(grid[bi][ci]))
+        merge = !fullRow || gap <= refGap * HEADER_FULL_ROW_WRAP_RATIO
+      }
+    }
+    if (prev && merge) {
       for (let c = 0; c < colCount; c++) prev.cells[c] = joinCellWrap(prev.cells[c], grid[bi][c])
       prev.lines.push(...band.lines)
       prev.lastBand = bi

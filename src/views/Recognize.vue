@@ -11,6 +11,7 @@ import { useNativeEngine } from '../composables/useNativeEngine'
 import { useLatexEngine } from '../composables/useLatexEngine'
 import { useRapidOcrEngine } from '../composables/useRapidOcrEngine'
 import { usePluginSettings } from '../composables/usePluginSettings'
+import { onEditorFontWheel } from '../composables/useEditorFontWheel'
 import { assembleOcrText } from '../utils/ocrText'
 import { buildMarkdownTable, normalizeRecognizedTables } from '../utils/markdownTable'
 import { splitOcrRegions } from '../utils/ocrTable'
@@ -301,7 +302,7 @@ onUnmounted(() => {
     @dragover.prevent="dragOver = true" @dragleave.self="dragOver = false"
     @drop.prevent="dragOver = false; loadFile($event.dataTransfer?.files[0])">
     <input ref="fileInput" type="file" hidden accept="image/*" @change="choose">
-    <section v-show="showImage" ref="original" class="original fp-sheet" aria-label="原图区">
+    <section v-show="showImage" ref="original" class="original fp-sheet" aria-label="原图区" data-tour="recognize-source">
       <OcrImageViewer v-if="image" :image-src="image" :lines="mode === 'text' && !ai ? current.lines : []" :active-line="hovered"
         hide-result @hover="hovered = $event" @copy="copy" />
       <div v-else class="dropzone">
@@ -324,7 +325,7 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <div class="fp-bridge">
+    <div class="fp-bridge" data-tour="recognize-modes">
       <div class="modes">
         <div class="fp-segment" role="group" aria-label="识别内容">
           <button v-for="(name, id) in modes" :key="id" class="fp-btn" :aria-pressed="mode === id" @click="mode = id">{{ name }}</button>
@@ -341,7 +342,7 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <section ref="resultPanel" class="result fp-sheet fp-result" aria-label="识别结果" :aria-busy="current.loading">
+    <section ref="resultPanel" class="result fp-sheet fp-result" aria-label="识别结果" :aria-busy="current.loading" data-tour="recognize-result">
       <div class="result-body">
         <div v-if="showGuide || needsConsent" class="guide">
           <div v-if="!inHost" class="fp-meta">浏览器预览 · 请在 ZTools 中使用截图和识别功能</div>
@@ -357,15 +358,8 @@ onUnmounted(() => {
         <div v-else-if="current.error" class="fp-message fp-error" role="alert">{{ current.error }}<br><button class="fp-btn secondary" @click="recognize">重试</button></div>
         <div v-else-if="!current.done" class="fp-message">准备就绪后将自动识别</div>
         <template v-else-if="mode === 'text'">
-          <div class="fp-bar">
-            <div class="fp-segment" role="group" aria-label="文字显示方式">
-              <button class="fp-btn" :aria-pressed="paragraph" @click="paragraph = true">{{ ai ? '编辑' : '段落' }}</button>
-              <button class="fp-btn" :aria-pressed="!paragraph" @click="paragraph = false">逐行校对</button>
-            </div>
-            <span class="fp-meta fp-end">{{ paragraph ? `${current.value.length} 字符` : `${lines.length} 行` }}</span>
-          </div>
           <textarea v-if="paragraph" ref="editor" v-model="current.value" aria-label="识别文字" class="fp-editor" spellcheck="false" dir="auto"
-            @select="updateSelection" @keyup="updateSelection" @mouseup="updateSelection" @input="updateSelection" />
+            @wheel="onEditorFontWheel" @select="updateSelection" @keyup="updateSelection" @mouseup="updateSelection" @input="updateSelection" />
           <div v-else class="lines">
             <div class="fp-meta">{{ ai ? '点击一行复制' : '原始分行 · 点击复制，段落修改单独保留' }}</div>
             <button v-for="(line, i) in lines" :key="i" class="line" :class="{ 'fp-locator': hovered === i }" @mouseenter="hovered = i" @mouseleave="hovered = -1"
@@ -379,12 +373,16 @@ onUnmounted(() => {
       <footer v-if="image" class="paper-tools fp-footer">
         <button v-if="canCapture" class="fp-btn replace" title="重新截图" aria-label="重新截图" @click="capture"><UiIcon name="recognize" /><span>重新截图</span></button>
         <button class="fp-btn replace" title="更换图片" aria-label="更换图片" @click="fileInput?.click()"><UiIcon name="image" /><span>更换图片</span></button>
-        <div class="fp-end"></div>
-        <template v-if="current.done && mode === 'text'">
+        <div v-if="current.done && mode === 'text'" class="fp-end result-actions">
+          <span class="fp-meta count">{{ paragraph ? `${current.value.length} 字符` : `${lines.length} 行` }}</span>
+          <div class="fp-segment" role="group" aria-label="文字显示方式">
+            <button class="fp-btn" :aria-pressed="paragraph" @click="paragraph = true">{{ ai ? '编辑' : '段落' }}</button>
+            <button class="fp-btn" :aria-pressed="!paragraph" @click="paragraph = false">逐行校对</button>
+          </div>
           <button class="fp-btn secondary" :disabled="!fullText.trim()" @click="emit('translate', selection.trim() ? selection : fullText)"><UiIcon name="translate" />{{ selection.trim() ? '翻译选中' : '翻译全文' }}</button>
           <button class="fp-btn primary" :disabled="!fullText" @click="copy(fullText)"><UiIcon name="copy" />复制全部</button>
-        </template>
-        <CopyFormatButton v-else-if="current.done && mode !== 'text'" :kind="mode" :value="current.value" />
+        </div>
+        <CopyFormatButton v-else-if="current.done && mode !== 'text'" class="fp-end" :kind="mode" :value="current.value" />
       </footer>
     </section>
   </div>
@@ -414,7 +412,7 @@ h2 { font-size: 16px; font-weight: 500; margin: 4px 0 0; }
 .start-actions { display: flex; gap: 8px; margin-top: 8px; }
 .modes, .consent { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .modes .fp-segment { margin-inline-end: auto; }
-.modes .fp-select { height: 36px; width: 108px; }
+.modes .fp-select { height: 36px; width: 128px; }
 .consent span { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
 .divider { display: grid; place-items: center; flex: 1; height: 32px; cursor: row-resize; touch-action: none; border-radius: var(--fp-radius); }
 .divider::before { content: ''; width: min(40px, 100%); height: 4px; border-radius: 2px; background: var(--fp-line); transition: background-color var(--fp-ease); }
@@ -423,33 +421,42 @@ h2 { font-size: 16px; font-weight: 500; margin: 4px 0 0; }
 .result-body { flex: 1; min-height: 0; overflow: auto; }
 .guide { margin: auto; padding: 16px; text-align: center; max-width: 100%; }
 .consent { text-align: left; }
-.result-body > .fp-bar { padding: 8px 16px 4px; border: 0; }
-.result-body > .fp-editor { padding: 8px 20px; font-size: 16px; }
+.result-body > .fp-editor { padding: 12px 20px; }
 .result-body > :is(.fp-editor, .lines) { animation: fp-reveal var(--fp-enter); }
-@media (max-width: 600px) { .paper-tools { gap: 4px; } }
+.result-actions { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.result-actions .fp-segment .fp-btn { padding-inline: 8px; }
+.result-actions .fp-btn { padding-inline: 8px; }
+.count { white-space: nowrap; }
 .replace { color: var(--fp-sub); padding-inline: 8px; }
-.lines { overflow: auto; padding: 8px; }
+.lines { overflow: auto; padding: 12px 8px 8px; }
 .lines > div { margin: 0 8px 8px; }
-.line { display: flex; width: 100%; text-align: left; gap: 8px; border: 0; padding: 8px; border-radius: 8px; color: var(--fp-ink); font: inherit; font-size: 14px; overflow-wrap: anywhere; background: transparent; }
+.line { display: flex; width: 100%; text-align: left; gap: 8px; border: 0; padding: 8px; border-radius: 8px; color: var(--fp-ink); font: inherit; font-size: max(12px, calc(var(--fp-editor-size, 16px) - 2px)); overflow-wrap: anywhere; background: transparent; }
 .line { transition: background-color var(--fp-ease); }
 .line:hover { background: var(--fp-hover); }
 .line:active { background: var(--fp-down); }
 .line.fp-locator:not(:active) { background: var(--fp-selected); transition-duration: 0s; }
 .line.fp-locator .fp-meta { color: var(--fp-mark); }
 .line span { min-width: 36px; text-align: right; }
+@media (max-width: 680px) {
+  .replace span { display: none; }
+  .replace { width: var(--fp-control); padding-inline: 0; }
+}
 @media (max-width: 560px) {
   .original:has(.dropzone) { padding: 8px; }
   .modes { gap: 4px; }
-  .preview-toggle span, .replace span { display: none; }
-  .preview-toggle, .replace { width: var(--fp-control); padding-inline: 0; }
-  .paper-tools, .result-body > .fp-bar { padding-inline: 8px; }
+  .preview-toggle span { display: none; }
+  .preview-toggle { width: var(--fp-control); padding-inline: 0; }
+  .paper-tools { padding-inline: 8px; }
   .result-body > .fp-editor { padding-inline: 12px; }
 }
+@media (max-width: 520px) { .result-actions { gap: 4px; } }
+@media (max-width: 480px) { .count { display: none; } }
 @media (max-width: 380px) {
   .modes .fp-segment .fp-btn { padding-inline: 6px; }
-  .modes .fp-select { width: 88px; padding-inline: 6px 4px; gap: 4px; }
+  .modes .fp-select { width: 108px; padding-inline: 6px 4px; gap: 4px; }
   .paper-tools { padding-inline: 4px; }
-  .paper-tools > .fp-btn:not(.replace) { padding-inline: 4px; }
+  .paper-tools > .fp-btn:not(.replace), .result-actions .fp-btn { padding-inline: 4px; }
+  .result-actions .fp-segment .fp-btn { padding-inline: 4px; }
 }
 @media (max-height: 420px) {
   .workspace { gap: 4px; }

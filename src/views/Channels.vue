@@ -8,6 +8,7 @@ import ProviderLogo from '../components/ProviderLogo.vue'
 import UiIcon from '../components/UiIcon.vue'
 import UiSelect from '../components/UiSelect.vue'
 import wechatLogo from '../assets/wechat.png'
+import rapidLogo from '../assets/rapidocr.png'
 
 const { success, error } = useToast()
 const { confirm } = useConfirmDialog()
@@ -139,7 +140,7 @@ if (host) { native.checkNative(); rapid.checkRapid(); latex.checkLatex(); refres
     <section class="fp-sheet">
       <div v-for="engine in engines" :key="engine.id" class="fp-option row">
         <img v-if="engine.id === 'native'" :src="wechatLogo" alt="" width="24" height="24">
-        <span v-else-if="engine.id === 'rapid'" class="mark" aria-hidden="true">R</span>
+        <img v-else-if="engine.id === 'rapid'" class="rapid-logo" :src="rapidLogo" alt="" width="24" height="24" draggable="false">
         <span v-else class="formula" aria-hidden="true">∑</span>
         <div class="name">{{ engine.title }}<div class="fp-meta">{{ engine.desc }}</div></div>
         <span class="state fp-meta" role="status">{{ host ? status[engine.state] : '请在宿主中查看' }}{{ engine.state === 'downloading' ? ` ${engine.percent}%` : '' }}</span>
@@ -215,7 +216,7 @@ section { overflow: hidden; }
 .name div { font-weight: 400; }
 .state { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .formula { font: 22px/24px Georgia, serif; text-align: center; }
-.mark { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; background: color-mix(in srgb, var(--fp-sub) 14%, transparent); color: var(--fp-sub); font-size: 12px; font-weight: 600; }
+.rapid-logo { display: block; border-radius: 5px; }
 .more { grid-column: 2 / -1; width: 100%; text-align: right; overflow-wrap: anywhere; }
 .service-form { width: min(400px, calc(100vw - 48px)); max-height: calc(100vh - 56px); overflow: auto; display: grid; gap: 16px; padding: 20px; color: var(--fp-ink); background: var(--fp-sheet); border-radius: 12px; }
 h3, footer, .check { display: flex; align-items: center; gap: 8px; margin: 0; }

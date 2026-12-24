@@ -152,6 +152,8 @@ declare global {
   interface PluginSettings {
     /** 插件内容高度，单位 px，不含宿主顶部栏。旧版设置默认使用 660。 */
     pluginHeight: number
+    /** 识别与翻译编辑框内的文字字号，单位 px（12 - 24）。默认 16。 */
+    editorFontSize: number
     /** 兼容旧版导航偏好，新版顶部导航始终可见。 */
     dockAlwaysVisible: boolean
     /** 普通打开时回到上次主动使用的识别或翻译页，不保存输入内容。 */
