@@ -705,20 +705,46 @@ window.services = {
     }
   },
 
-  // 释放 RapidOCR 引擎（关闭 ONNX Session，释放模型内存）。
+  /**
+   * 释放 RapidOCR 引擎（关闭 ONNX Session，释放模型内存）。
+   * 同步摘除当前实例使后续识别走新实例，旧实例在途任务跑完后再释放 Session。
+   * 页面卸载不调用此方法；仅用于下载覆盖、删除引擎或显式释放内存。
+   * @returns {Promise<void>} 底层 Session 全部释放完成时 resolve（不抛错）
+   */
   rapidDispose() {
-    if (this._rapidEngine) {
-      try { this._rapidEngine.dispose() } catch (_) {}
-      this._rapidEngine = null
+    const engine = this._rapidEngine
+    this._rapidEngine = null
+    if (!engine) return Promise.resolve()
+    try {
+      return Promise.resolve(engine.dispose()).catch(() => {})
+    } catch (_) {
+      return Promise.resolve()
     }
   },
 
   // 懒加载推理器：首次调用才 require rapidOcr.js 并 createRapidOcr。
+  // 返回的实例在 preload 内常驻，不随前端页面卸载销毁。
   _rapidEnsure() {
     if (this._rapidEngine) return this._rapidEngine
     const { createRapidOcr } = require(path.join(__dirname, 'rapidOcr.js'))
     this._rapidEngine = createRapidOcr(this._rapidDir())
     return this._rapidEngine
+  },
+
+  /**
+   * 后台预热 RapidOCR：提前加载模型 Session 并各跑一次轻量 dummy 推理，摊薄首次识别冷启动。
+   * 引擎未安装或预热失败时返回 { ok: false, error }，不抛出异常；重复调用由推理器内部去重。
+   * @returns {Promise<{ ok: boolean, error?: string }>}
+   */
+  async rapidWarmup() {
+    if (!this.rapidStatus().ready) return { ok: false, error: 'RapidOCR 引擎未安装' }
+    try {
+      const engine = this._rapidEnsure()
+      await engine.warmup()
+      return { ok: true }
+    } catch (e) {
+      return { ok: false, error: String(e && e.message ? e.message : e) }
+    }
   },
 
   // 把任意 image 输入归一化为本地临时文件路径（复用 _ocrMaterialize）。
@@ -781,8 +807,8 @@ window.services = {
     }
     this._rapidSignal = { aborted: false }
     const signal = this._rapidSignal
-    // 释放可能已加载的旧引擎，避免覆盖文件后引用悬空
-    this.rapidDispose()
+    // 释放可能已加载的旧引擎（等在途识别结束后回收 Session），避免覆盖文件后引用悬空
+    await this.rapidDispose()
     // 固定文件名：使 .part 续传缓存可跨「失败 → 重试」复用
     const ortZip = path.join(os.tmpdir(), 'f-provider-dl-rapidocr-ort.zip')
     const modelsZip = path.join(os.tmpdir(), 'f-provider-dl-rapidocr-models.zip')
@@ -917,6 +943,7 @@ window.services = {
   // 删除已下载的 RapidOCR 引擎目录（便于重新下载/释放空间）。
   rapidRemove() {
     const dir = this._rapidDir()
+    // 同步标记旧实例退休并后台等待在途任务结束；文件被占用时下方改名兜底。
     this.rapidDispose()
     if (!fs.existsSync(dir)) return false
     try {

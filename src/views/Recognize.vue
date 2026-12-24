@@ -245,6 +245,14 @@ watch(ai, enabled => {
 watch(() => settings.ocrMergeParagraphs, enabled => { paragraph.value = enabled })
 watch([resultKey, paragraph], () => { selection.value = ''; hovered.value = -1 })
 
+/** 已选 RapidOCR 且引擎就绪时后台预热模型，摊薄首次识别耗时；失败静默，实际识别会自行给出错误提示。 */
+function prewarmRapid() {
+  if (!visible.value || mode.value === 'formula' || ai.value || localEngine.value !== 'rapid' || !rapidReady.value) return
+  if (!window.services || typeof window.services.rapidWarmup !== 'function') return
+  window.services.rapidWarmup().catch(() => {})
+}
+watch([visible, mode, ai, localEngine, rapidReady], prewarmRapid, { flush: 'post' })
+
 /** 仅捕获当前编辑框中的选区，点击工具栏时不依赖浏览器全局焦点。 */
 function updateSelection() {
   const el = editor.value
@@ -291,7 +299,7 @@ onUnmounted(() => {
   disposed = true
   window.removeEventListener('paste', paste)
   window.services?.ocrDispose?.()
-  window.services?.rapidDispose?.()
+  // RapidOCR Session 常驻 preload，不随 KeepAlive 重建或退出重进释放；仅由覆盖安装、删除引擎或显式释放回收。
   window.services?.latexDispose?.()
 })
 </script>

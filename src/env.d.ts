@@ -319,8 +319,10 @@ declare global {
     rapidRemove: () => boolean
     /** 取消进行中的 RapidOCR 下载。 */
     rapidCancel: () => void
-    /** 释放 RapidOCR 引擎（关闭 ONNX Session）。 */
-    rapidDispose: () => void
+    /** 释放 RapidOCR 引擎（等待在途任务结束后关闭 ONNX Session），返回完成 Promise。 */
+    rapidDispose: () => Promise<void>
+    /** 后台预热 RapidOCR（加载模型 Session 并执行一次轻量推理），失败返回错误而不抛出。 */
+    rapidWarmup: () => Promise<{ ok: boolean; error?: string }>
 
     // ─── 翻译 ───
     /** 通用 HTTP 请求；非 2xx 抛错。 */

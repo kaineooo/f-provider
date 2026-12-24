@@ -761,11 +761,25 @@ function createRapidOcr(rapidDir) {
   let recSession = null
   let clsSession = null
   let character = null
+  let loadPromise = null
+  let warmupPromise = null
+  let warmed = false
+  // dispose() 后本实例永久退休；调用方（services._rapidEnsure）会新建实例，不再复用旧闭包。
+  let retired = false
+  let activeTasks = 0
+  let drainWaiters = []
 
   const opts = {
     executionProviders: ['cpu'],
     graphOptimizationLevel: 'all',
     enableCpuMemArena: false
+  }
+
+  const RELEASED_MESSAGE = 'RapidOCR 引擎已释放'
+
+  /** 已退休实例拒绝一切新任务，避免新的推理撞上正在释放的原生 Session。 */
+  function assertActive() {
+    if (retired) throw new Error(RELEASED_MESSAGE)
   }
 
   function loadDictionary() {
@@ -776,14 +790,98 @@ function createRapidOcr(rapidDir) {
     return ['blank', ...chars, ' ']
   }
 
-  async function loadSessions() {
-    if (detSession) return
-    ort = require(path.join(rapidDir, 'onnxruntime-node'))
-    const modelsDir = path.join(rapidDir, 'models')
-    detSession = await ort.InferenceSession.create(path.join(modelsDir, 'det.onnx'), opts)
-    recSession = await ort.InferenceSession.create(path.join(modelsDir, 'rec.onnx'), opts)
-    clsSession = await ort.InferenceSession.create(path.join(modelsDir, 'cls.onnx'), opts)
-    character = loadDictionary()
+  /** 释放一组未挂载或待清理的 Session；单个释放失败不影响其余清理。 */
+  async function releaseSessions(list) {
+    await Promise.all(list.map(async (s) => {
+      try { if (s && typeof s.release === 'function') await s.release() } catch (_) {}
+    }))
+  }
+
+  /**
+   * 确保 det / rec / cls 三个 Session 与字典已就绪。
+   * 并发调用共享同一个 loadPromise（并行建 Session）；先在局部收齐再一次性挂到实例字段，
+   * 部分失败会回收已建好的 Session 并清空 loadPromise 以便重试；加载途中被 dispose 时立即清理并抛错。
+   */
+  function loadSessions() {
+    assertActive()
+    if (detSession && recSession && clsSession && character) return Promise.resolve()
+    if (loadPromise) return loadPromise
+    const task = (async () => {
+      if (!ort) ort = require(path.join(rapidDir, 'onnxruntime-node'))
+      // 字典同步先读，若失败直接抛出，不占用已创建的 Session。
+      const dict = loadDictionary()
+      const modelsDir = path.join(rapidDir, 'models')
+      const results = await Promise.allSettled([
+        ort.InferenceSession.create(path.join(modelsDir, 'det.onnx'), opts),
+        ort.InferenceSession.create(path.join(modelsDir, 'rec.onnx'), opts),
+        ort.InferenceSession.create(path.join(modelsDir, 'cls.onnx'), opts)
+      ])
+      const sessions = results.filter((r) => r.status === 'fulfilled').map((r) => r.value)
+      const failed = results.find((r) => r.status === 'rejected')
+      if (failed || retired) {
+        await releaseSessions(sessions)
+        if (failed) throw failed.reason
+        throw new Error(RELEASED_MESSAGE)
+      }
+      detSession = sessions[0]
+      recSession = sessions[1]
+      clsSession = sessions[2]
+      character = dict
+    })()
+    loadPromise = task
+    // 失败时仅在引用未变时清空 loadPromise，允许未退休实例后续重试；catch 分支同时避免未处理拒绝。
+    task.catch(() => {
+      if (loadPromise === task) loadPromise = null
+    })
+    return task
+  }
+
+  /**
+   * 跟踪一次使用模型的异步任务，供 dispose 等待在途任务结束后才释放 Session。
+   * retired 检查与 activeTasks++ 之间无 await，在 JS 单线程执行下与 dispose 不构成竞态。
+   */
+  async function trackTask(fn) {
+    assertActive()
+    activeTasks++
+    try {
+      return await fn()
+    } finally {
+      activeTasks--
+      if (activeTasks === 0) {
+        const waiters = drainWaiters.splice(0)
+        for (const resolve of waiters) resolve()
+      }
+    }
+  }
+
+  /**
+   * 预热模型：加载三个 Session，并用小尺寸 dummy 输入各跑一次以提前完成算子/内核初始化。
+   * 每个实例最多成功执行一次；并发预热共享同一个 Promise，失败后可重试。
+   * 检测预热用 64×64 而非实际检测尺度，避免预热本身跑一次完整大图推理。
+   */
+  async function warmup() {
+    assertActive()
+    if (warmed) return Promise.resolve()
+    if (warmupPromise) return warmupPromise
+    const task = trackTask(async () => {
+      await loadSessions()
+      assertActive()
+      const detSize = 64
+      const detInput = new ort.Tensor('float32', new Float32Array(3 * detSize * detSize), [1, 3, detSize, detSize])
+      await detSession.run({ [detSession.inputNames[0]]: detInput })
+      assertActive()
+      const clsInput = new ort.Tensor('float32', new Float32Array(3 * CFG.clsImageHeight * CFG.clsImageWidth), [1, 3, CFG.clsImageHeight, CFG.clsImageWidth])
+      await clsSession.run({ [clsSession.inputNames[0]]: clsInput })
+      assertActive()
+      const recInput = new ort.Tensor('float32', new Float32Array(3 * CFG.recImageHeight * CFG.recImageWidth), [1, 3, CFG.recImageHeight, CFG.recImageWidth])
+      await recSession.run({ [recSession.inputNames[0]]: recInput })
+      if (!retired) warmed = true
+    })
+    warmupPromise = task
+    task.catch(() => {
+      if (warmupPromise === task) warmupPromise = null
+    })
+    return task
   }
 
   /** 预处理：限制最长边 2000、放大最短边到 30，记录缩放比与垂直补边偏移。 */
@@ -891,75 +989,92 @@ function createRapidOcr(rapidDir) {
 
   /**
    * 识别单张图片（本地路径 / PNG data URI）。
-   * 返回 { lines: [{ text, rate, left, top, right, bottom, boxPoints }] }。
+   * 复用常驻 Session；若与 dispose 并发，已开始的识别跑完后再释放 Session，退休后的新识别直接报错。
+   * @param {string} imagePath 本地图片路径或 PNG data URI
+   * @returns {Promise<{ lines: Array<object> }>} lines 为 [{ text, rate, left, top, right, bottom, boxPoints }]
    */
-  async function recognize(imagePath) {
-    await loadSessions()
-    const loaded = loadImage(imagePath)
-    const img = preprocessImage(loaded.data, loaded.width, loaded.height)
-    const boxesLocal = await detect(img)
-    if (!boxesLocal.length) return { lines: [] }
+  function recognize(imagePath) {
+    return trackTask(async () => {
+      await loadSessions()
+      assertActive()
+      const loaded = loadImage(imagePath)
+      const img = preprocessImage(loaded.data, loaded.width, loaded.height)
+      const boxesLocal = await detect(img)
+      if (!boxesLocal.length) return { lines: [] }
 
-    // 逐框透视裁剪（检测框在补边后的预处理图坐标系中）
-    const crops = boxesLocal.map((box) =>
-      getRotateCropImage(img.data, img.width, img.height, box)
-    )
-    const classified = await classifyAll(crops)
-    const recResults = await recognizeAll(classified)
+      // 逐框透视裁剪（检测框在补边后的预处理图坐标系中）
+      const crops = boxesLocal.map((box) =>
+        getRotateCropImage(img.data, img.width, img.height, box)
+      )
+      const classified = await classifyAll(crops)
+      const recResults = await recognizeAll(classified)
 
-    const lines = []
-    for (let i = 0; i < boxesLocal.length; i++) {
-      const { text, score } = recResults[i]
-      if (!text.trim() || score < CFG.textScore) continue
-      const boxLocal = boxesLocal[i]
-      // 检测框映射回原图坐标：先减补边偏移，再乘缩放比
-      const pts = boxLocal.map(([x, y]) => [
-        clamp(x * img.ratioW, 0, loaded.width),
-        clamp((y - img.padTop) * img.ratioH, 0, loaded.height)
-      ])
-      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
-      for (const [x, y] of pts) {
-        if (x < minX) minX = x
-        if (x > maxX) maxX = x
-        if (y < minY) minY = y
-        if (y > maxY) maxY = y
+      const lines = []
+      for (let i = 0; i < boxesLocal.length; i++) {
+        const { text, score } = recResults[i]
+        if (!text.trim() || score < CFG.textScore) continue
+        const boxLocal = boxesLocal[i]
+        // 检测框映射回原图坐标：先减补边偏移，再乘缩放比
+        const pts = boxLocal.map(([x, y]) => [
+          clamp(x * img.ratioW, 0, loaded.width),
+          clamp((y - img.padTop) * img.ratioH, 0, loaded.height)
+        ])
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+        for (const [x, y] of pts) {
+          if (x < minX) minX = x
+          if (x > maxX) maxX = x
+          if (y < minY) minY = y
+          if (y > maxY) maxY = y
+        }
+        lines.push({
+          text,
+          rate: Math.round(score * 10000) / 10000,
+          left: Math.round(minX),
+          top: Math.round(minY),
+          right: Math.round(maxX),
+          bottom: Math.round(maxY),
+          boxPoints: pts.map(([x, y]) => ({ x: Math.round(x), y: Math.round(y) }))
+        })
       }
-      lines.push({
-        text,
-        rate: Math.round(score * 10000) / 10000,
-        left: Math.round(minX),
-        top: Math.round(minY),
-        right: Math.round(maxX),
-        bottom: Math.round(maxY),
-        boxPoints: pts.map(([x, y]) => ({ x: Math.round(x), y: Math.round(y) }))
-      })
-    }
-    return { lines }
+      return { lines }
+    })
   }
 
-  function dispose() {
-    for (const s of [detSession, recSession, clsSession]) {
-      try { if (s && typeof s.release === 'function') s.release() } catch (_) {}
+  /**
+   * 永久退休当前推理器并释放模型 Session。
+   * 立即拒绝新任务；已在执行的任务自然结束后才释放底层 Session，避免释放正在 run 的句柄。
+   * 后续如需再次识别，由 services._rapidEnsure 重新 createRapidOcr。
+   */
+  async function dispose() {
+    retired = true
+    warmed = false
+    if (activeTasks > 0) {
+      await new Promise((resolve) => drainWaiters.push(resolve))
     }
+    const sessions = [detSession, recSession, clsSession].filter(Boolean)
     detSession = null
     recSession = null
     clsSession = null
     character = null
     ort = null
+    await releaseSessions(sessions)
   }
 
-  /** 诊断：返回各模型输入输出名（验证用）。 */
-  async function probe() {
-    await loadSessions()
-    return {
-      det: { inputs: detSession.inputNames, outputs: detSession.outputNames },
-      rec: { inputs: recSession.inputNames, outputs: recSession.outputNames },
-      cls: { inputs: clsSession.inputNames, outputs: clsSession.outputNames },
-      dictSize: character.length
-    }
+  /** 诊断：返回各模型输入输出名（验证用），纳入任务计数以便与 dispose 安全并发。 */
+  function probe() {
+    return trackTask(async () => {
+      await loadSessions()
+      assertActive()
+      return {
+        det: { inputs: detSession.inputNames, outputs: detSession.outputNames },
+        rec: { inputs: recSession.inputNames, outputs: recSession.outputNames },
+        cls: { inputs: clsSession.inputNames, outputs: clsSession.outputNames },
+        dictSize: character.length
+      }
+    })
   }
 
-  return { recognize, dispose, probe, CFG }
+  return { recognize, warmup, dispose, probe, CFG }
 }
 
 module.exports = {
